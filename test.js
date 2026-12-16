@@ -60,6 +60,29 @@ test('performs exhaustive search in correct order', () => {
     assert.deepEqual(expectedDistances, actualDistances);
 });
 
+test('supports nested searches from inside filter functions', () => {
+    const expected = around(index, 30.5, 50.5, 10);
+    const nested = around(index, 30.5, 50.5, 10, Infinity, i => around(index, cities[i].lon, cities[i].lat, 3).length === 3);
+    assert.deepEqual(nested, expected);
+
+    const expectedWithin = within(index, 30.5, 50.5, 20);
+    const nestedWithin = within(index, 30.5, 50.5, 20, i => within(index, cities[i].lon, cities[i].lat, 5).length > 0);
+    assert.deepEqual(nestedWithin, expectedWithin);
+
+    // around borrows the index's own heap, so nesting must also work against flatbush's neighbors
+    const expectedKnn = index.neighbors(30.5, 50.5, 10);
+    const nestedKnn = index.neighbors(30.5, 50.5, 10, Infinity, i => around(index, cities[i].lon, cities[i].lat, 3).length === 3);
+    assert.deepEqual(nestedKnn, expectedKnn);
+    const nestedAround = around(index, 30.5, 50.5, 10, Infinity, i => index.neighbors(cities[i].lon, cities[i].lat, 3).length === 3);
+    assert.deepEqual(nestedAround, expected);
+});
+
+test('finds the single nearest item', () => {
+    const [nearest] = around(index, 30.5, 50.5, 1);
+    assert.equal(nearest, around(index, 30.5, 50.5, 2)[0]);
+    assert.deepEqual(around(index, 30.5, 50.5, 1, 0.1), []);
+});
+
 test('calculates great circle distance', () => {
     assert.equal(10131.7396, Math.round(1e4 * distance(30.5, 50.5, -119.7, 34.4)) / 1e4);
 });

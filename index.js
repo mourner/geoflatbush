@@ -1,13 +1,12 @@
-
 /** @import Flatbush from 'flatbush' */
 
 const earthRadius = 6371;
 const rad = Math.PI / 180;
 
-// Module-level scratch stack reused across `within` calls to avoid per-call allocation.
-// This makes `within` non-re-entrant — see the note on its declaration.
-/** @type {number[]} */
-const withinStack = [];
+// Scratch stack reused across `within` calls. Each call takes ownership (nulling the cache) and hands
+// it back when done, so a nested call from inside filterFn allocates its own instead of clobbering it.
+/** @type {number[] | null} */
+let stackCache = null;
 
 /**
  * Search items in a given Flatbush index in order of geographical distance from the given point.
@@ -22,52 +21,74 @@ const withinStack = [];
  * @returns {number[]} An array of indices of items found.
  */
 export function around(index, lng, lat, maxResults = Infinity, maxDistance = Infinity, filterFn) {
+    if (maxResults === 0) return [];
     const result = [];
 
     const cosLat = Math.cos(lat * rad);
     const sinLat = Math.sin(lat * rad);
 
-    // We order the priority queue by negative cosine of angular distance (smaller = closer),
-    // avoiding a Math.acos per box. Convert maxDistance to its equivalent threshold once.
-    const negCosMaxDist = maxDistance === Infinity ? Infinity : -Math.cos(maxDistance / earthRadius);
+    // Order the heap by negative cosine of angular distance (smaller = closer) to avoid a Math.acos per
+    // box. Convert maxDistance to the same scale once, clamped to π where cosine stops being monotonic.
+    let bound = maxDistance === Infinity ? Infinity : -Math.cos(Math.min(maxDistance / earthRadius, Math.PI));
 
-    const {_boxes: boxes, _indices: indices, _queue: q, _levelBounds: levelBounds} = index;
+    const {_boxes: boxes, _indices: indices, _levelBounds: levelBounds} = index;
     const nodeSize4 = index.nodeSize * 4;
-    const numItems4 = index.numItems * 4;
 
-    // Tree nodes and leaves share the queue; encode leaves with LSB = 1 so we can tell them
-    // apart with `& 1`. Seed with the root node — any priority works since the queue is empty.
-    q.push((boxes.length - 4) << 1, 0);
+    // For a single nearest neighbor, keep the best leaf outside the heap and use its
+    // distance to prune the search. Only tree nodes need to go through the heap.
+    const trackNearest = maxResults === 1;
+    let nearest = -1;
 
-    while (q.length) {
-        const top = q.ids[0];
+    // Borrow the index's own heap the same way flatbush's neighbors() does: take ownership for the
+    // duration of the search, so nested searches from inside filterFn don't clobber it. The heap is
+    // created lazily and absent while another search holds it, so run a trivial search to get a new one.
+    if (!index._heap) index.neighbors(index.minX, index.minY, 1);
+    const heap = /** @type {NonNullable<Flatbush['_heap']>} */ (index._heap);
+    index._heap = null;
+    heap.size = 0;
+
+    // Node offsets are multiples of four, so only leaf ids need encoding (low bit set).
+    heap.push(boxes.length - 4, 0);
+
+    while (heap.size) {
+        // No queued subtree can improve on the best leaf already found.
+        if (trackNearest && nearest !== -1 && heap.dists[0] >= bound) break;
+        const top = heap.ids[0];
+        heap.pop();
+
         // if the closest queued entry is a leaf, it's the next result in distance order
         if (top & 1) {
-            if (q.values[0] > negCosMaxDist) break;
-            q.pop();
-            result.push(top >> 1);
+            result.push(top >>> 1);
             if (result.length === maxResults) break;
             continue;
         }
 
-        q.pop();
-        const nodeIndex = top >> 1;
-        const isLeafLevel = nodeIndex < numItems4;
-        const end = Math.min(nodeIndex + nodeSize4, upperBound(nodeIndex, levelBounds));
+        let level = 0;
+        while (top >= levelBounds[level]) level++;
+        const end = Math.min(top + nodeSize4, levelBounds[level]);
 
-        for (let pos = nodeIndex; pos < end; pos += 4) {
+        for (let pos = top; pos < end; pos += 4) {
+            const dist = boxNegCosDist(lng, lat, boxes[pos], boxes[pos + 1], boxes[pos + 2], boxes[pos + 3], cosLat, sinLat);
+            if (dist > bound) continue;
+
             const childIndex = indices[pos >> 2] | 0;
-            const negCosDist = boxNegCosDist(lng, lat, boxes[pos], boxes[pos + 1], boxes[pos + 2], boxes[pos + 3], cosLat, sinLat);
-
-            if (isLeafLevel) {
-                if (!filterFn || filterFn(childIndex)) q.push((childIndex << 1) | 1, negCosDist);
+            if (level === 0) {
+                if (!filterFn || filterFn(childIndex)) {
+                    if (trackNearest) {
+                        nearest = childIndex;
+                        bound = dist;
+                    } else {
+                        heap.push((childIndex << 1) | 1, dist); // leaf item (odd id)
+                    }
+                }
             } else {
-                q.push(childIndex << 1, negCosDist);
+                heap.push(childIndex, dist); // node (even id)
             }
         }
     }
 
-    q.clear();
+    if (nearest !== -1) result.push(nearest);
+    index._heap = heap;
     return result;
 }
 
@@ -83,8 +104,6 @@ export function around(index, lng, lat, maxResults = Infinity, maxDistance = Inf
  * @param {number} radius Search radius in kilometers.
  * @param {(index: number) => boolean} [filterFn] An optional function for filtering the results.
  * @returns {number[]} An array of indices of items found.
- *
- * Note: `within` is not re-entrant — don't call `within` from inside its own `filterFn`.
  */
 export function within(index, lng, lat, radius, filterFn) {
     const result = [];
@@ -120,11 +139,11 @@ export function within(index, lng, lat, radius, filterFn) {
     const {_boxes: boxes, _indices: indices, _levelBounds: levelBounds} = index;
     const nodeSize4 = index.nodeSize * 4;
 
-    // Plain stack-based depth-first traversal, pruning any node whose lower-bound distance
-    // exceeds the radius. We carry each node's tree level on the stack alongside its offset
-    // (rather than re-deriving it with a binary search) so the node end is a direct lookup.
-    // Seed with the root node at the top level.
-    const stack = withinStack;
+    // Stack-based depth-first traversal from the root, pruning any node whose lower-bound distance
+    // exceeds the radius. Each node's level rides on the stack next to its offset, which measured
+    // faster than re-deriving it from levelBounds with the linear scan that around uses.
+    const stack = stackCache || [];
+    stackCache = null;
     let sp = 0;
     stack[sp++] = boxes.length - 4;
     stack[sp++] = levelBounds.length - 1;
@@ -132,12 +151,9 @@ export function within(index, lng, lat, radius, filterFn) {
     while (sp > 0) {
         const level = stack[--sp];
         const nodeIndex = stack[--sp];
-        const isLeafLevel = level === 0;
         const end = Math.min(nodeIndex + nodeSize4, levelBounds[level]);
 
         for (let pos = nodeIndex; pos < end; pos += 4) {
-            const childIndex = indices[pos >> 2] | 0;
-
             // cheap trig-free pre-prune: the latitude gap is a lower bound on the distance
             const minLng = boxes[pos];
             const minLat = boxes[pos + 1];
@@ -160,41 +176,24 @@ export function within(index, lng, lat, radius, filterFn) {
             const lngGap2 = lngGap * lngGap;
             if (latGap2 + cmin2 * lngGap2 > rho2) continue; // rigorous lower bound beyond radius — prune (no trig)
 
-            // For leaf points, accept outright when the upper bound is also within radius; only the
-            // boundary band (lower bound in, upper bound out) falls through to the exact spherical test.
-            if (isLeafLevel && latGap2 + cmax2 * lngGap2 > rho2 &&
-                boxNegCosDist(lng, lat, minLng, minLat, maxLng, maxLat, cosLat, sinLat) > negCosRadius) continue;
-
-            if (isLeafLevel) {
-                // leaf items are points; reaching here means they're within range
-                if (!filterFn || filterFn(childIndex)) result.push(childIndex);
-            } else {
+            const childIndex = indices[pos >> 2] | 0;
+            if (level !== 0) {
                 stack[sp++] = childIndex;
                 stack[sp++] = level - 1;
+                continue;
             }
+
+            // Accept leaf points outright when the upper bound is also within radius; only the boundary
+            // band (lower bound in, upper bound out) falls through to the exact spherical test.
+            if (latGap2 + cmax2 * lngGap2 > rho2 &&
+                boxNegCosDist(lng, lat, minLng, minLat, maxLng, maxLat, cosLat, sinLat) > negCosRadius) continue;
+
+            if (!filterFn || filterFn(childIndex)) result.push(childIndex);
         }
     }
 
+    stackCache = stack;
     return result;
-}
-
-/**
- * Binary search for the first value in the array bigger than the given.
- * @param {number} value
- * @param {number[]} arr
- */
-function upperBound(value, arr) {
-    let i = 0;
-    let j = arr.length - 1;
-    while (i < j) {
-        const m = (i + j) >> 1;
-        if (arr[m] > value) {
-            j = m;
-        } else {
-            i = m + 1;
-        }
-    }
-    return arr[i];
 }
 
 /**
