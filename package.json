@@ -20,10 +20,10 @@
   },
   "devDependencies": {
     "all-the-cities": "^2.0.1",
-    "eslint": "^10.5.0",
-    "eslint-config-mourner": "^5.0.1",
+    "eslint": "^10.17.0",
+    "eslint-config-mourner": "^5.0.2",
     "flatbush": "^4.10.0",
-    "typescript": "^6.0.3"
+    "typescript": "^7.0.2"
   },
   "files": [
     "index.js",
