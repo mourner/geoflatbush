@@ -16,13 +16,13 @@
     "prepublishOnly": "npm test"
   },
   "peerDependencies": {
-    "flatbush": "^4.10.0"
+    "flatbush": "^4.11.0"
   },
   "devDependencies": {
     "all-the-cities": "^2.0.1",
     "eslint": "^10.17.0",
     "eslint-config-mourner": "^5.0.2",
-    "flatbush": "^4.10.0",
+    "flatbush": "^4.11.0",
     "typescript": "^7.0.2"
   },
   "files": [

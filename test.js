@@ -83,6 +83,26 @@ test('finds the single nearest item', () => {
     assert.deepEqual(around(index, 30.5, 50.5, 1, 0.1), []);
 });
 
+test('returns nothing for an empty index', {timeout: 1000}, () => {
+    const empty = new Flatbush(0);
+    empty.finish();
+    for (const idx of [empty, Flatbush.from(empty.data)]) {
+        assert.deepEqual(around(idx, 30.5, 50.5), []);
+        assert.deepEqual(around(idx, 30.5, 50.5, 1), []);
+        assert.deepEqual(around(idx, 30.5, 50.5, 10, 100, () => true), []);
+        assert.deepEqual(within(idx, 30.5, 50.5, 20000), []);
+        assert.deepEqual(within(idx, 30.5, 50.5, 20, () => true), []);
+    }
+
+    // an index trimmed to nothing, then a regular query to check the borrowed heap is intact
+    const trimmed = new Flatbush(10);
+    trimmed.trim();
+    trimmed.finish();
+    assert.deepEqual(around(trimmed, 0, 0), []);
+    assert.deepEqual(within(trimmed, 0, 0, 100), []);
+    assert.equal(around(index, -119.7051, 34.4363, 5).length, 5);
+});
+
 test('calculates great circle distance', () => {
     assert.equal(10131.7396, Math.round(1e4 * distance(30.5, 50.5, -119.7, 34.4)) / 1e4);
 });

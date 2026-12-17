@@ -21,7 +21,8 @@ let stackCache = null;
  * @returns {number[]} An array of indices of items found.
  */
 export function around(index, lng, lat, maxResults = Infinity, maxDistance = Infinity, filterFn) {
-    if (maxResults === 0) return [];
+    // Flatbush's neighbors() also returns early here, so the heap borrowed below would never be created.
+    if (maxResults === 0 || index.numItems === 0) return [];
     const result = [];
 
     const cosLat = Math.cos(lat * rad);
@@ -106,6 +107,7 @@ export function around(index, lng, lat, maxResults = Infinity, maxDistance = Inf
  * @returns {number[]} An array of indices of items found.
  */
 export function within(index, lng, lat, radius, filterFn) {
+    if (index.numItems === 0) return [];
     const result = [];
 
     const cosLat = Math.cos(lat * rad);

@@ -2,7 +2,7 @@
 
 A geographic extension for [flatbush](https://github.com/mourner/flatbush), a very fast static 2D spatial index.
 Performs nearest neighbors queries for geographic bounding boxes, taking Earth curvature and date line wrapping into account. Similar to [geokdbush](https://github.com/mourner/geokdbush), but for boxes instead of points.
-Requires flatbush v4.10+ (use geoflatbush v2.2 with older versions).
+Requires flatbush v4.11+ (use geoflatbush v2.3 with flatbush v4.10, or v2.2 with older versions).
 
 ```js
 import {around} from 'geoflatbush';
