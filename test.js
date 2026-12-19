@@ -106,3 +106,24 @@ test('returns nothing for an empty index', {timeout: 1000}, () => {
 test('calculates great circle distance', () => {
     assert.equal(10131.7396, Math.round(1e4 * distance(30.5, 50.5, -119.7, 34.4)) / 1e4);
 });
+
+test('includes antipodal points at half the circumference', () => {
+    const idx = new Flatbush(1);
+    idx.add(180, -8);
+    idx.finish();
+
+    const limit = Math.PI * 6371;
+    assert.ok(Math.abs(distance(0, 8, 180, -8) - limit) < 0.001);
+    assert.deepEqual(around(idx, 0, 8, 1, limit), [0]);
+    assert.deepEqual(within(idx, 0, 8, limit), [0]);
+});
+
+test('increasing the radius past half the circumference keeps distant points', () => {
+    const idx = new Flatbush(1);
+    idx.add(180, -75);
+    idx.finish();
+
+    assert.deepEqual(within(idx, 0, 80, 19000), []);
+    assert.deepEqual(within(idx, 0, 80, 20000), [0]);
+    assert.deepEqual(within(idx, 0, 80, 25000), [0]);
+});

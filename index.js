@@ -3,6 +3,15 @@
 const earthRadius = 6371;
 const rad = Math.PI / 180;
 
+/**
+ * Use an unbounded search at half the circumference and beyond. Near antipodes the
+ * computed cosine can fall just below -1, and cosine stops being monotonic past π.
+ * @param {number} radius
+ */
+function distanceBound(radius) {
+    return radius >= Math.PI * earthRadius ? Infinity : -Math.cos(radius / earthRadius);
+}
+
 // Scratch stack reused across `within` calls. Each call takes ownership (nulling the cache) and hands
 // it back when done, so a nested call from inside filterFn allocates its own instead of clobbering it.
 /** @type {number[] | null} */
@@ -29,8 +38,8 @@ export function around(index, lng, lat, maxResults = Infinity, maxDistance = Inf
     const sinLat = Math.sin(lat * rad);
 
     // Order the heap by negative cosine of angular distance (smaller = closer) to avoid a Math.acos per
-    // box. Convert maxDistance to the same scale once, clamped to π where cosine stops being monotonic.
-    let bound = maxDistance === Infinity ? Infinity : -Math.cos(Math.min(maxDistance / earthRadius, Math.PI));
+    // box. Convert maxDistance to the same scale once.
+    let bound = distanceBound(maxDistance);
 
     const {_boxes: boxes, _indices: indices, _levelBounds: levelBounds} = index;
     const nodeSize4 = index.nodeSize * 4;
@@ -114,7 +123,7 @@ export function within(index, lng, lat, radius, filterFn) {
     const sinLat = Math.sin(lat * rad);
 
     // Compare in negative-cosine space (smaller = closer) to avoid a Math.acos per box.
-    const negCosRadius = -Math.cos(radius / earthRadius);
+    const negCosRadius = distanceBound(radius);
 
     // Angular radius in degrees. The latitude gap to a box is a trig-free lower bound on the
     // distance to it (great-circle distance is always >= the latitude difference), so anything
@@ -263,5 +272,5 @@ export function distance(lng, lat, lng2, lat2) {
     const cosLat = Math.cos(lat * rad);
     const sinLat = Math.sin(lat * rad);
     const cosLngDelta = Math.cos((lng2 - lng) * rad);
-    return earthRadius * Math.acos(cosAngular(lat2, cosLat, sinLat, cosLngDelta));
+    return earthRadius * Math.acos(Math.max(-1, cosAngular(lat2, cosLat, sinLat, cosLngDelta)));
 }
